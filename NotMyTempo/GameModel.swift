@@ -19,6 +19,7 @@ final class GameModel: ObservableObject {
 
     private var taps: [TimeInterval] = []
     private var player: AVPlayer?
+    private var voicePlayer: AVAudioPlayer?
     private var endObserver: NSObjectProtocol?
     private var customURL: URL?
     private let synth = AVSpeechSynthesizer()
@@ -85,6 +86,7 @@ final class GameModel: ObservableObject {
 
     func reset() {
         synth.stopSpeaking(at: .immediate)
+        voicePlayer?.stop()
         player?.pause()
         player?.seek(to: .zero)
         taps.removeAll()
@@ -162,7 +164,18 @@ final class GameModel: ObservableObject {
         }
     }
 
+    // MARK: Voice lines
+
     private func speak(_ text: String) {
+        let clip = text == "Good job." ? "good_job" : "not_quite_my_tempo"
+        for ext in ["mp3", "m4a", "wav", "aac"] {
+            if let url = Bundle.main.url(forResource: clip, withExtension: ext),
+               let p = try? AVAudioPlayer(contentsOf: url) {
+                voicePlayer = p
+                p.play()
+                return
+            }
+        }
         let u = AVSpeechUtterance(string: text)
         u.voice = AVSpeechSynthesisVoice(language: "en-US")
         u.rate = 0.45
