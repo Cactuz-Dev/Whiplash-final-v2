@@ -1,0 +1,145 @@
+import SwiftUI
+import AVFoundation
+
+enum Phase { case idle, playing, stopped, won }
+
+final class GameModel: ObservableObject {
+    @Published var phase: Phase = .idle
+    @Published var doubleTime = false
+    @Published var bpm: Double = 0
+    @Published var message = "Tap anywhere to start.\nMatch the tempo."
+    @Published var subtitle = ""
+    @Published var streak = 0
+    @Published var musicName: String?
+
+    let tolerance = 0.045      // allowed error, 4.5%
+    let needed = 28            // 4 bars of 7/4 taps in a row to win
+
+    var targetBPM: Double { doubleTime ? 215.0 : 107.5 }
+
+    private var taps: [TimeInterval] = []
+    private var player: AVAudioPlayer?
+    private var customURL: URL?
+    private let synth = AVSpeechSynthesizer()
+
+    init() {
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+        try? AVAudioSession.sharedInstance().setActive(true)
+    }
+
+    // MARK: Tapping
+
+    func tap() {
+        guard phase == .idle || phase == .playing else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+
+        if phase == .idle {
+            phase = .playing
+            subtitle = ""
+            startMusic()
+        }
+        if let last = taps.last, now - last > 2.0 {
+            taps.removeAll()
+            streak = 0
+        }
+        taps.append(now)
+        if taps.count > 6 { taps.removeFirst() }
+
+        guard taps.count >= 5 else {
+            message = "Keep going…"
+            return
+        }
+
+        let intervals = zip(taps.dropFirst(), taps).map { $0 - $1 }
+        let mean = intervals.reduce(0, +) / Double(intervals.count)
+        bpm = 60.0 / mean
+
+        let error = abs(bpm - targetBPM) / targetBPM
+        if error > tolerance {
+            fail(rushing: bpm > targetBPM)
+        } else {
+            streak += 1
+            message = "Locked in."
+            if streak >= needed { win() }
+        }
+    }
+
+    private func fail(rushing: Bool) {
+        phase = .stopped
+        player?.stop()
+        message = "Not quite my tempo."
+        subtitle = rushing ? "You're rushing." : "You're dragging."
+        UINotificationFeedbackGenerator().notificationOccurred(.error)
+        speak("Not quite my tempo.")
+    }
+
+    private func win() {
+        phase = .won
+        player?.stop()
+        message = "Good job."
+        subtitle = "\(streak) beats on tempo."
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        speak("Good job.")
+    }
+
+    func reset() {
+        synth.stopSpeaking(at: .immediate)
+        player?.stop()
+        player?.currentTime = 0
+        taps.removeAll()
+        streak = 0
+        bpm = 0
+        phase = .idle
+        subtitle = ""
+        message = "Tap anywhere to start.\nMatch the tempo."
+    }
+
+    // MARK: Audio
+
+    private func startMusic() {
+        if player == nil { loadPlayer() }
+        player?.currentTime = 0
+        player?.numberOfLoops = -1
+        player?.play()
+    }
+
+    private func loadPlayer() {
+        var url = customURL
+        if url == nil {
+            for ext in ["mp3", "m4a", "wav", "aac"] {
+                if let u = Bundle.main.url(forResource: "whiplash", withExtension: ext) {
+                    url = u
+                    break
+                }
+            }
+        }
+        guard let url else { return }
+        player = try? AVAudioPlayer(contentsOf: url)
+        player?.prepareToPlay()
+        if musicName == nil { musicName = url.lastPathComponent }
+    }
+
+    func importMusic(from picked: URL) {
+        let didStart = picked.startAccessingSecurityScopedResource()
+        defer { if didStart { picked.stopAccessingSecurityScopedResource() } }
+        let dest = FileManager.default.temporaryDirectory.appendingPathComponent(picked.lastPathComponent)
+        try? FileManager.default.removeItem(at: dest)
+        do {
+            try FileManager.default.copyItem(at: picked, to: dest)
+            customURL = dest
+            player = nil
+            musicName = picked.lastPathComponent
+            loadPlayer()
+        } catch {
+            subtitle = "Couldn't load that file."
+        }
+    }
+
+    private func speak(_ text: String) {
+        let u = AVSpeechUtterance(string: text)
+        u.voice = AVSpeechSynthesisVoice(language: "en-US")
+        u.rate = 0.45
+        u.pitchMultiplier = 0.8
+        synth.speak(u)
+    }
+}
