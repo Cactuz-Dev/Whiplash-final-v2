@@ -22,7 +22,7 @@ struct ContentView: View {
                         .onEnded { _ in touching = false }
                 )
 
-            VStack(spacing: 20) {
+            VStack(spacing: 16) {
                 Picker("Pulse", selection: $game.doubleTime) {
                     Text("Quarter 107.5").tag(false)
                     Text("Double 215").tag(true)
@@ -31,7 +31,14 @@ struct ContentView: View {
                 .disabled(game.phase == .playing)
                 .padding(.horizontal)
 
-                Spacer()
+                fletcherImage
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxHeight: 280)
+                    .foregroundColor(.gray)
+                    .padding(.horizontal)
+                    .animation(.easeInOut(duration: 0.15), value: game.phase)
+                    .allowsHitTesting(false)
 
                 Text(game.message)
                     .font(.system(size: 34, weight: .heavy, design: .serif))
@@ -75,9 +82,21 @@ struct ContentView: View {
             .padding(.top, 8)
         }
         .fileImporter(isPresented: $showImporter,
-                      allowedContentTypes: [.audio]) { result in
+                      allowedContentTypes: [.item]) { result in
             if case .success(let url) = result { game.importMusic(from: url) }
         }
+    }
+
+    private var fletcherImage: Image {
+        let angry = game.phase == .stopped
+        let name = angry ? "fletcher_angry" : "fletcher_listening"
+        for ext in ["png", "jpg", "jpeg", "heic"] {
+            if let path = Bundle.main.path(forResource: name, ofType: ext),
+               let ui = UIImage(contentsOfFile: path) {
+                return Image(uiImage: ui)
+            }
+        }
+        return Image(systemName: angry ? "exclamationmark.triangle.fill" : "ear")
     }
 
     private var color: Color {
