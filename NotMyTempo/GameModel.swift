@@ -18,7 +18,8 @@ final class GameModel: ObservableObject {
     var targetBPM: Double { doubleTime ? 215.0 : 107.5 }
 
     private var taps: [TimeInterval] = []
-    private var player: AVAudioPlayer?
+    private var player: AVPlayer?
+    private var endObserver: NSObjectProtocol?
     private var customURL: URL?
     private let synth = AVSpeechSynthesizer()
 
@@ -66,7 +67,7 @@ final class GameModel: ObservableObject {
 
     private func fail(rushing: Bool) {
         phase = .stopped
-        player?.stop()
+        player?.pause()
         message = "Not quite my tempo."
         subtitle = rushing ? "You're rushing." : "You're dragging."
         UINotificationFeedbackGenerator().notificationOccurred(.error)
@@ -75,7 +76,7 @@ final class GameModel: ObservableObject {
 
     private func win() {
         phase = .won
-        player?.stop()
+        player?.pause()
         message = "Good job."
         subtitle = "\(streak) beats on tempo."
         UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -84,8 +85,8 @@ final class GameModel: ObservableObject {
 
     func reset() {
         synth.stopSpeaking(at: .immediate)
-        player?.stop()
-        player?.currentTime = 0
+        player?.pause()
+        player?.seek(to: .zero)
         taps.removeAll()
         streak = 0
         bpm = 0
@@ -98,15 +99,14 @@ final class GameModel: ObservableObject {
 
     private func startMusic() {
         if player == nil { loadPlayer() }
-        player?.currentTime = 0
-        player?.numberOfLoops = -1
+        player?.seek(to: .zero)
         player?.play()
     }
 
     private func loadPlayer() {
         var url = customURL
         if url == nil {
-            for ext in ["mp3", "m4a", "wav", "aac"] {
+            for ext in ["mp3", "m4a", "wav", "aac", "mp4"] {
                 if let u = Bundle.main.url(forResource: "whiplash", withExtension: ext) {
                     url = u
                     break
@@ -114,24 +114,51 @@ final class GameModel: ObservableObject {
             }
         }
         guard let url else { return }
-        player = try? AVAudioPlayer(contentsOf: url)
-        player?.prepareToPlay()
+
+        let item = AVPlayerItem(url: url)
+        let p = AVPlayer(playerItem: item)
+        player = p
+
+        if let o = endObserver { NotificationCenter.default.removeObserver(o) }
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak p] _ in
+            p?.seek(to: .zero)
+            p?.play()
+        }
+
         if musicName == nil { musicName = url.lastPathComponent }
     }
 
     func importMusic(from picked: URL) {
         let didStart = picked.startAccessingSecurityScopedResource()
         defer { if didStart { picked.stopAccessingSecurityScopedResource() } }
-        let dest = FileManager.default.temporaryDirectory.appendingPathComponent(picked.lastPathComponent)
+
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent(picked.lastPathComponent)
         try? FileManager.default.removeItem(at: dest)
+
         do {
             try FileManager.default.copyItem(at: picked, to: dest)
-            customURL = dest
-            player = nil
-            musicName = picked.lastPathComponent
-            loadPlayer()
         } catch {
-            subtitle = "Couldn't load that file."
+            subtitle = "Couldn't open that file."
+            return
+        }
+
+        let asset = AVURLAsset(url: dest)
+        Task { @MainActor in
+            let ok = (try? await asset.load(.isPlayable)) ?? false
+            if ok {
+                self.customURL = dest
+                self.player = nil
+                self.musicName = picked.lastPathComponent
+                self.subtitle = ""
+                self.loadPlayer()
+            } else {
+                self.subtitle = "Couldn't play that file."
+            }
         }
     }
 
